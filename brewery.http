@@ -1,5 +1,8 @@
 @host = http://localhost:8080
 
+### Actuator: module structure and dependencies
+GET {{host}}/actuator/modulith
+
 ### Catalog: list beers (inserted by V1__catalog.sql)
 GET {{host}}/api/v1/beers
 

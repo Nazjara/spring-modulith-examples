@@ -13,6 +13,8 @@ import com.nazjara.brewery.order.internal.BeerOrderRepository;
 
 import java.util.List;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.Import;
@@ -49,6 +51,7 @@ class OrderModuleTests {
 
     private final OrderService orders;
     private final JdbcTemplate jdbc;
+    private final MeterRegistry meters;
 
     @MockitoSpyBean
     private BeerOrderRepository repository;
@@ -107,8 +110,25 @@ class OrderModuleTests {
         assertThat(statusOf(order.id())).isEqualTo(OrderStatus.ALLOCATED);
     }
 
+    @Test
+    void replyListenerIsObservedAsEntryIntoOrder(Scenario scenario) {
+        var order = place();
+        var invocationsBefore = replyListenerInvocations();
+
+        scenario.publish(new OrderAllocated(order.id()))
+                .andWaitForStateChange(this::replyListenerInvocations, count -> count > invocationsBefore);
+    }
+
     private OrderInfo place() {
         return orders.place(new PlaceOrder("tasting-room", List.of(new LineItem(MANGO_BOBS_UPC, 2))));
+    }
+
+    private long replyListenerInvocations() {
+        return meters.find("module.invocations")
+                .tags("module.identifier", "order", "module.invocation-type", "event-listener")
+                .timers().stream()
+                .mapToLong(Timer::count)
+                .sum();
     }
 
     private OrderStatus statusOf(long orderId) {

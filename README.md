@@ -29,7 +29,7 @@ Tests set the same three properties from the Testcontainers database (`Testconta
 
 ## Stack
 
-Java 25 · Spring Boot 4.1.2 · Spring Modulith 2.1.2 · Spring Data JDBC · Flyway · PostgreSQL 18 · Testcontainers
+Java 25 · Spring Boot 4.1.2 · Spring Modulith 2.1.2 · Spring Data JDBC · Flyway · PostgreSQL 18 · OpenTelemetry · Testcontainers
 
 ## Phases
 
@@ -173,6 +173,45 @@ ORDER BY publication_date DESC;
   Then open http://localhost:8090. Edits to `workspace.dsl` show after a page reload. The generated `workspace.json` and `.structurizr/` are ignored (all views use automatic layout).
 - **Validate:** replace `local` with `validate -w /usr/local/structurizr/workspace.dsl`.
 
+### Phase 8 — Observability and actuator
+
+`spring-modulith-starter-insight` adds the module view at runtime; `spring-boot-starter-opentelemetry` sends traces and metrics over OTLP. One order is now a single trace across modules and threads:
+
+```
+http post /api/v1/orders
+└─ Order > OrderController.place
+   ├─ Catalog > CatalogService.findByUpc
+   └─ Inventory > OrderAllocationListener.on(OrderPlaced)
+      └─ Order > AllocationResultListener.on(OrderAllocated)
+```
+
+- **`/actuator/modulith`** returns the module structure as JSON: display name, base package, allowed and actual dependencies. It has no authentication here, like the rest of the app; a real deployment would restrict the actuator endpoints.
+- **Module spans.** Modulith wraps controllers, beans exposed by a module and listeners for another module's events. Calls inside a module create no span. The async hop keeps the trace because Modulith's auto-configuration adds context propagation to the task executor.
+- **One manual span.** `AllocationResultListener` is internal and listens to `order`'s own reply events (Phase 2), so Modulith does not see it as a module entry. It creates an observation with Modulith's name and tags, so it appears in traces and in the `module.invocations` timer. The module tags are explicit because Modulith otherwise copies them from the parent span, which belongs to `inventory`.
+- **Metrics.** `module.invocations` (timer per module, invocation type and error) and `module.events.published` (counter per event type).
+- **Event counters are approximate.** They increment at `publishEvent`, so a transaction that later rolls back is still counted, and they use the module that owns the event type: `OrderAllocated` counts under `order`, although `inventory` publishes it. `event_publication` remains the source of truth.
+- **A retry is a new trace.** The registry stores no trace context, so a resubmitted listener starts its own trace, not linked to the failed attempt.
+- **Logs** carry the trace and span ids in the console pattern, so a log line can be matched to its trace. They are not exported.
+
+| Variable | Default |
+|---|---|
+| `OTLP_EXPORT_ENABLED` | `false` |
+| `OTLP_TRACES_URL` | `http://localhost:4318/v1/traces` |
+| `OTLP_METRICS_URL` | `http://localhost:4318/v1/metrics` |
+| `TRACING_SAMPLING_PROBABILITY` | `1.0` (keeps every trace; lower it under production traffic) |
+
+See it in Grafana (traces, metrics and logs backend in one container):
+
+```bash
+docker run --rm --name brewery-lgtm -p 127.0.0.1:3000:3000 -p 127.0.0.1:4318:4318 grafana/otel-lgtm:0.34.0
+```
+
+```bash
+OTLP_EXPORT_ENABLED=true ./mvnw spring-boot:run
+```
+
+Place an order from `brewery.http`, open http://localhost:3000, go to **Explore → Tempo**, and run the TraceQL query `{ name =~ ".*AllocationResultListener.*" }`. Metrics arrive once a minute in **Explore → Prometheus**, for example `module_invocations_milliseconds_count`.
+
 ## Microservices → Modulith
 
 | Microservices | Modulith | Phase |
@@ -191,3 +230,4 @@ ORDER BY publication_date DESC;
 | Broker redelivery of unacknowledged messages | Staleness monitor + scheduled `FailedEventPublications.resubmit` (`EventPublicationMaintenance`) | 4 |
 | Dead-letter queue after a maximum number of delivery attempts | None in Modulith 2.1.2 (known gap, see Phase 4) | 4 |
 | Architecture diagrams drawn by hand, or Zipkin's dependency view built from runtime traffic | `Documenter`: diagrams and module canvases generated from the bytecode on every build | 7 |
+| Sleuth spans per service and JMS hop, sent to Zipkin | Module spans and metrics from `spring-modulith-starter-insight`, sent over OTLP | 8 |

@@ -57,6 +57,14 @@ class BreweryIntegrationTests {
     }
 
     @Test
+    void actuatorExposesModuleStructure() {
+        var response = mvc.get().uri("/actuator/modulith");
+
+        assertThat(response).hasStatusOk().bodyJson().extractingPath("$.inventory.dependencies[0].target")
+                .isEqualTo("order");
+    }
+
+    @Test
     void placedOrderIsReturnedAsNewThenAllocatedAsynchronously() {
         var stockBefore = stockOf(MANGO_BOBS_UPC);
         var body = """
