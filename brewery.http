@@ -1,7 +1,15 @@
 @host = http://localhost:8080
+# id of an abandoned publication, taken from GET /actuator/abandonedevents
+@publicationId = 00000000-0000-0000-0000-000000000000
 
 ### Actuator: module structure and dependencies
 GET {{host}}/actuator/modulith
+
+### Actuator: event publications the registry gave up on (ABANDONED after 5 attempts)
+GET {{host}}/actuator/abandonedevents
+
+### Actuator: delete one abandoned publication once it was handled by hand -> 204, or 404 if unknown
+DELETE {{host}}/actuator/abandonedevents/{{publicationId}}
 
 ### Catalog: list beers (inserted by V1__catalog.sql)
 GET {{host}}/api/v1/beers

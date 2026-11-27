@@ -29,7 +29,7 @@ Tests set the same three properties from the Testcontainers database (`Testconta
 
 ## Stack
 
-Java 25 · Spring Boot 4.1.2 · Spring Modulith 2.1.2 · Spring Data JDBC · Flyway · PostgreSQL 18 · OpenTelemetry · Testcontainers
+Java 25 · Spring Boot 4.2.0 · Spring Modulith 2.2.0 · Spring Data JDBC · Flyway · PostgreSQL 18 · OpenTelemetry · Testcontainers
 
 ## Phases
 
@@ -104,8 +104,8 @@ order      → catalog                   allowedDependencies = "catalog"
 
 ```
 place() tx:   INSERT beer_order + INSERT event_publication (PUBLISHED)      ── commit
-task-N:       mark PROCESSING (own tx) → listener (own tx) → mark COMPLETED (own tx)
-                                                         └ exception → mark FAILED (own tx)
+task-N:       mark PROCESSING (own tx) → listener tx: listener + mark COMPLETED ── commit
+                                                         └ exception → rollback, mark FAILED (own tx)
 ```
 
 | Status | Meaning |
@@ -115,16 +115,17 @@ task-N:       mark PROCESSING (own tx) → listener (own tx) → mark COMPLETED 
 | `COMPLETED` | Listener's transaction committed |
 | `FAILED` | Listener threw, or the row was stuck too long (staleness) |
 | `RESUBMITTED` | Claimed for another attempt (`completion_attempts` + 1) |
+| `ABANDONED` | Failed as often as allowed, never retried again (B5) |
 
 - **Schema through Flyway.** `V5__event_publication.sql` holds Modulith's v2 PostgreSQL schema; `spring.modulith.events.jdbc.schema-initialization.enabled=false`. Without that property the starter creates the table itself at startup, although its metadata documents `false` as the default. The table belongs to no module. **Upgrade obligation:** the table is now ours to evolve. On every Spring Modulith upgrade, diff `schemas/v2/schema-postgresql.sql` in the new `spring-modulith-events-jdbc` jar against V5 and add a migration for any change. The starter's own initializer would not do it either: it only runs `CREATE TABLE IF NOT EXISTS` and never alters an existing table (Modulith's v1 → v2 change needed a manual migration). `EventPublicationRows` queries the same columns.
-- **At-least-once delivery.** `COMPLETED` is written in its own transaction after the listener's commits, so a crash in between re-runs the listener later. Every listener is idempotent: `inventory` ignores `OrderPlaced` for an order that already has an allocation, and `order` ignores a reply for an order that is no longer `NEW`. The check alone only covers duplicates that arrive one after another. Concurrent ones are possible too (a slow listener outliving its staleness threshold is resubmitted while still running): `inventory` is protected by the `UNIQUE` `allocation.order_id`, so the second insert fails and its stock change rolls back; `order` reads the order with `SELECT … FOR UPDATE` (`BeerOrderRepository.findLockedById`), so the duplicate waits, then sees the new status. Without the lock both would read `NEW`, and the later save could overwrite a cancellation committed in between.
+- **At-least-once delivery.** `COMPLETED` is written inside the listener's transaction, just before it commits (`spring.modulith.events.completion=in-listener`, the default since Modulith 2.2), so the listener's work and its completion commit together and a crash can't separate them. Duplicates still happen: a slow listener that outlives its staleness threshold is resubmitted while the first run may still commit. Every listener is idempotent: `inventory` ignores `OrderPlaced` for an order that already has an allocation, and `order` ignores a reply for an order that is no longer `NEW`. The check alone only covers duplicates that arrive one after another. Concurrent ones are possible too (a slow listener outliving its staleness threshold is resubmitted while still running): `inventory` is protected by the `UNIQUE` `allocation.order_id`, so the second insert fails and its stock change rolls back; `order` reads the order with `SELECT … FOR UPDATE` (`BeerOrderRepository.findLockedById`), so the duplicate waits, then sees the new status. Without the lock both would read `NEW`, and the later save could overwrite a cancellation committed in between.
 - **Nothing retries on its own.** The registry stores and tracks; retrying is the app's job. `EventPublicationMaintenance` (root package) schedules `FailedEventPublications.resubmit(ResubmissionOptions)` every 30 s for `FAILED` rows at least 30 s old, at most 20 waiting to start per instance (`brewery.events.resubmission.*`). Each row is claimed with a conditional update before the listener runs again, so with several instances exactly one re-runs it. The job is not transactional: an enclosing transaction would hold the claimed rows locked while the listener tries to mark them `PROCESSING`.
 - **Staleness monitor** (`spring.modulith.events.staleness.*`, 1 min): a row stuck in `PUBLISHED`, `PROCESSING` or `RESUBMITTED` (the instance died mid-listener) is marked `FAILED`, so the resubmission picks it up. Thresholds must exceed the slowest listener plus executor queueing, otherwise a slow but alive listener is re-run in parallel. It needs `@EnableScheduling`; `spring-modulith-moments` (in `starter-core`, active by default) already enables it, `EventPublicationMaintenance` declares it again so nothing depends on Moments.
 - **No republish on restart.** `spring.modulith.events.republish-outstanding-events-on-restart` resubmits every incomplete row at startup, including rows other instances are processing right now, so each restart or rolling deploy duplicates in-flight work. Staleness plus scheduled resubmission recovers the same events by age instead.
 - **Completion mode `update`:** completed rows stay for inspection; `EventPublicationMaintenance` deletes those completed more than 7 days ago, hourly (`brewery.events.purge.*`). `delete` would keep no history, `archive` moves rows to `event_publication_archive`.
 - **Events are a persisted contract.** Rows hold the event as JSON plus its class name. Renaming or moving an event record, or changing its fields, breaks the retry of rows written before the change.
-- **Known gap: poison events.** Modulith 2.1.2 has no retry limit, no "given up" status and no dead-letter queue. An event whose listener can never succeed stays `FAILED` and is resubmitted on every run, forever. Resubmission reads the oldest `FAILED` rows first, limited by `max-in-flight`, so once there are that many poison events, every run is spent on them and newer failures are never retried. `ResubmissionOptions.withFilter` can't exclude them: it is applied in memory after that limited query. Until custom handling exists (e.g. moving rows past an attempt cap to a dead-letter table), watch the number of `FAILED` rows and their `completion_attempts`.
-- **Tests:** `OrderModuleTests` runs the real schedule shortened to 0.2 s: a repository spy throws once, the reply's row goes `FAILED`, is resubmitted and ends `COMPLETED` with 2 attempts; a repeated reply completes without changing the order. `InventoryModuleTests` publishes `OrderPlaced` twice and, once both rows are `COMPLETED`, checks that stock was taken once. `EventPublicationRows` reads the table, because the registry API lists completed publications only.
+- **Poison events need a retry limit.** Without one, an event whose listener can never succeed stays `FAILED` and is resubmitted on every run, forever. Resubmission reads the oldest `FAILED` rows first, limited by `max-in-flight`, so once there are that many poison events, every run is spent on them and newer failures are never retried. `ResubmissionOptions.withFilter` can't exclude them: it is applied in memory after that limited query. B5 adds the limit.
+- **Tests:** `OrderModuleTests` runs the real schedule shortened to 0.2 s: a repository spy throws once, the reply's row goes `FAILED`, is resubmitted and ends `COMPLETED` with 2 attempts; a repeated reply completes without changing the order. `InventoryModuleTests` publishes `OrderPlaced` twice and, once both rows are `COMPLETED`, checks that stock was taken once. `EventPublicationRows` reads the table, because the registry API lists completed and abandoned publications only.
 
 See the lifecycle while the app runs:
 
@@ -212,6 +213,20 @@ OTLP_EXPORT_ENABLED=true ./mvnw spring-boot:run
 
 Place an order from `brewery.http`, open http://localhost:3000, go to **Explore → Tempo**, and run the TraceQL query `{ name =~ ".*AllocationResultListener.*" }`. Metrics arrive once a minute in **Explore → Prometheus**, for example `module_invocations_milliseconds_count`.
 
+### B5 — Abandoned event publications
+
+Modulith 2.2 can give up on an event. A publication whose listener failed `spring.modulith.events.resubmission.abandon-after-attempts` times (5 here) becomes `ABANDONED`: it is never resubmitted, and Modulith has no API to revive it. This closes the poison-event problem from Phase 4: abandoned rows leave the `FAILED` queue, so they no longer block newer failures.
+
+- **Exact limit.** Modulith checks the limit when a listener fails, but it compares the attempt count read *before* the resubmission incremented it, so the listener runs once more than configured. Rows the staleness monitor marks `FAILED` (a listener that hangs instead of throwing) are not checked at all. `EventPublicationMaintenance` therefore calls `FailedEventPublications.applyAbandonPolicy()` before each `resubmit`. That checks every `FAILED` row against its stored count, so both cases stop at exactly 5 attempts. The update only applies to rows that are still `FAILED`, so several instances can run it at the same time.
+- **Custom rules.** `AbandonPolicy` beans can decide per publication (`ABANDON`, `RETAIN`, or `DEFAULT` for the attempt limit), for example to never give up on one event type. Not used here.
+- **Where the rows stay.** In completion mode `update` an abandoned row stays in `event_publication` with `completion_date` set to when it was abandoned. The Phase 4 purge deletes `COMPLETED` rows only, so it never touches abandoned ones. In mode `delete` abandoning a row deletes it, and the event is gone without a trace; in mode `archive` it moves to `event_publication_archive`.
+- **Someone has to act.** An abandoned event is a business step that never happened. If the allocation is abandoned, the order stays `NEW`, and cancelling a `NEW` order is a 409 (Phase 2), so nothing in the app can unblock it. Abandoned rows are never deleted automatically, because a scheduled purge would quietly drop cases nobody has looked at.
+- **`/actuator/abandonedevents`** (`AbandonedEventsEndpoint`) is the operator's view. `GET` lists the abandoned publications with the event itself (it contains the order id) and the attempt count. Once the case is handled by hand, `DELETE /actuator/abandonedevents/{id}` removes the row: 204, or 404 if no abandoned publication has that id. Each deletion is logged. `FAILED` rows are not listed: they are still being retried, and the registry API has no query for them. The API doesn't expose the listener either; here each event type has a single listener, so the type identifies it.
+- **Not secured**, like the rest of the app. In production, the actuator endpoints would need authentication (with `DELETE` limited to operators) and usually a separate management port (`management.server.port`), so that only the internal network can reach them. Alerting would watch the number of abandoned rows: Modulith logs an abandonment only at `DEBUG` (failed listener) or `INFO` (`applyAbandonPolicy`).
+- **Tests:** in `OrderModuleTests` a repository spy throws on every save, so the reply's listener runs exactly 5 times and its row ends `ABANDONED` with 5 attempts. Without the `applyAbandonPolicy()` call it runs 6 times. Further tests check that the endpoint lists the row and deletes it, and that deleting an unknown id is a 404.
+
+Requests: `brewery.http`.
+
 ## Microservices → Modulith
 
 | Microservices | Modulith | Phase |
@@ -228,6 +243,6 @@ Place an order from `brewery.http`, open http://localhost:3000, go to **Explore 
 | Per-service test suite with stubbed neighbours (mocked Feign client, JMS test harness on the queues) | `@ApplicationModuleTest` per module (bootstrap mode decides which modules load) + `Scenario` / `AssertablePublishedEvents` | 3 |
 | Message held by the JMS broker between send and receive; DB commit and send are two separate writes | Event Publication Registry: one `event_publication` row per event and listener, written in the publishing transaction | 4 |
 | Broker redelivery of unacknowledged messages | Staleness monitor + scheduled `FailedEventPublications.resubmit` (`EventPublicationMaintenance`) | 4 |
-| Dead-letter queue after a maximum number of delivery attempts | None in Modulith 2.1.2 (known gap, see Phase 4) | 4 |
+| Dead-letter queue after a maximum number of delivery attempts, browsed and cleared in the broker console | `ABANDONED` after `abandon-after-attempts`, listed and deleted at `/actuator/abandonedevents` | B5 |
 | Architecture diagrams drawn by hand, or Zipkin's dependency view built from runtime traffic | `Documenter`: diagrams and module canvases generated from the bytecode on every build | 7 |
 | Sleuth spans per service and JMS hop, sent to Zipkin | Module spans and metrics from `spring-modulith-starter-insight`, sent over OTLP | 8 |

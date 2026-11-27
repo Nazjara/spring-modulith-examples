@@ -26,12 +26,13 @@ import org.springframework.stereotype.Component;
  * allocation stays committed, the Event Publication Registry marks the reply's publication {@code FAILED}, and
  * {@code EventPublicationMaintenance} resubmits it later.
  * <p>
- * Delivery through the registry is at-least-once: if the instance dies after this listener commits but before the
- * registry marks the publication completed, the reply arrives again. A reply for an order that is no longer
- * {@code NEW} has therefore already been applied and is ignored instead of failing on the status transition. The
- * order is read with {@code SELECT … FOR UPDATE}: a duplicate handled at the same time (a slow listener outliving its
- * staleness threshold and being resubmitted) waits for the first one to commit and then sees the new status, instead
- * of also reading {@code NEW} and later overwriting a cancellation made in between.
+ * Delivery through the registry is at-least-once. The registry marks the publication completed inside this
+ * listener's transaction, so a crash after the commit does not repeat the reply; but a slow listener that outlives its
+ * staleness threshold is resubmitted while the first run may still commit, and the reply arrives twice. A reply for an
+ * order that is no longer {@code NEW} has therefore already been applied and is ignored instead of failing on the
+ * status transition. The order is read with {@code SELECT … FOR UPDATE}: a duplicate handled at the same time waits
+ * for the first one to commit and then sees the new status, instead of also reading {@code NEW} and later
+ * overwriting a cancellation made in between.
  * <p>
  * The parameter types belong to {@code order}'s own API, so listening adds no dependency on the module that publishes
  * them. Replaces {@code beer-order-service}'s JMS {@code AllocationResultListener} on

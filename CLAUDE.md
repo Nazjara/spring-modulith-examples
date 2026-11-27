@@ -4,14 +4,14 @@ Learning project for Spring Modulith: one modular-monolith app that grows phase 
 
 ## Build / run
 
-- JDK 25 is required; the shell default may be older: prefix commands with `JAVA_HOME=/usr/lib/jvm/openjdk-25`.
-- Build + tests: `JAVA_HOME=/usr/lib/jvm/openjdk-25 ./mvnw clean verify` (Testcontainers needs Docker).
-- Run: `JAVA_HOME=/usr/lib/jvm/openjdk-25 ./mvnw spring-boot:run` (database connection: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; see README).
+- JDK 25 is required; the shell default may be older: prefix commands with `JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64`.
+- Build + tests: `JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 ./mvnw clean verify` (Testcontainers needs Docker).
+- Run: `JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 ./mvnw spring-boot:run` (database connection: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; see README).
 - Requests: `brewery.http` (IntelliJ HTTP Client).
 
 ## Stack
 
-Java 25, Spring Boot 4.1.2, Spring Modulith 2.1.2 (BOM), Spring Data JDBC, Flyway, PostgreSQL 18, Testcontainers 2.x, Maven Wrapper.
+Java 25, Spring Boot 4.2.0, Spring Modulith 2.2.0 (BOM), Spring Data JDBC, Flyway, PostgreSQL 18, Testcontainers 2.x, Maven Wrapper.
 
 ## Conventions
 

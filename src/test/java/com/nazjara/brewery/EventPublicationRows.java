@@ -6,8 +6,8 @@ import lombok.experimental.UtilityClass;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * Reads the Event Publication Registry's table for assertions. The registry's API lists completed publications only,
- * so tests that wait for a failed or retried publication query {@code event_publication} directly.
+ * Reads the Event Publication Registry's table for assertions. The registry's API lists completed and abandoned
+ * publications only, so tests that wait for a failed or retried publication query {@code event_publication} directly.
  */
 @UtilityClass
 public class EventPublicationRows {

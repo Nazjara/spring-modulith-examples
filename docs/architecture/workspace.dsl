@@ -4,15 +4,17 @@ workspace "Brewery" "The brewery as a Spring Modulith modular monolith, describe
 
     model {
         client = person "API client" "Lists beers, reads stock, places and cancels orders over HTTP (e.g. brewery.http)."
+        operator = person "Operator" "Handles the event publications the application gave up on."
 
         brewery = softwareSystem "Brewery" "Sells beer: keeps the catalog, the stock and the customer orders." {
 
-            app = container "Brewery application" "One process holding every module; module boundaries are checked by ApplicationModules.verify() in tests and at startup." "Java 25, Spring Boot 4.1, Spring Modulith 2.1" {
+            app = container "Brewery application" "One process holding every module; module boundaries are checked by ApplicationModules.verify() in tests and at startup." "Java 25, Spring Boot 4.2, Spring Modulith 2.2" {
                 catalog = component "catalog" "The beers the brewery sells. Depends on no other module." "Application module"
                 inventory = component "inventory" "Stock per beer and stock reserved per order: allocates stock for placed orders, releases it for cancelled ones. Depends on order's API (its event types)." "Application module"
                 order = component "order" "Customer orders and their status. Owns the whole allocation conversation: OrderPlaced, OrderCancelled and the replies OrderAllocated, OrderAllocationFailed." "Application module"
-                registry = component "Event Publication Registry" "Stores one row per event and listener in the publishing transaction, invokes the listener after commit on an executor thread, records COMPLETED or FAILED." "Spring Modulith events, JDBC"
-                maintenance = component "EventPublicationMaintenance" "Resubmits FAILED publications and purges old COMPLETED ones on a fixed delay." "Spring scheduling"
+                registry = component "Event Publication Registry" "Stores one row per event and listener in the publishing transaction, invokes the listener after commit on an executor thread, records COMPLETED, FAILED or ABANDONED." "Spring Modulith events, JDBC"
+                maintenance = component "EventPublicationMaintenance" "Abandons publications past the attempt limit, resubmits the other FAILED ones and purges old COMPLETED ones on a fixed delay." "Spring scheduling"
+                endpoint = component "AbandonedEventsEndpoint" "Lists abandoned publications and deletes one once it was handled by hand." "Spring Boot actuator endpoint"
             }
 
             db = container "Database" "One schema shared by all modules: each module's tables plus event_publication. Migrated by Flyway." "PostgreSQL 18" "Database"
@@ -20,6 +22,9 @@ workspace "Brewery" "The brewery as a Spring Modulith modular monolith, describe
 
         client -> brewery "Buys beer through"
         client -> brewery.app "Calls the REST API" "HTTP/JSON"
+        operator -> brewery "Clears stuck orders in"
+        operator -> brewery.app "Calls /actuator/abandonedevents" "HTTP/JSON"
+        operator -> brewery.app.endpoint "Lists and deletes abandoned event publications" "HTTP/JSON"
         brewery.app -> brewery.db "Reads and writes" "JDBC"
 
         client -> brewery.app.catalog "Lists beers, finds a beer by UPC" "HTTP/JSON"
@@ -31,7 +36,8 @@ workspace "Brewery" "The brewery as a Spring Modulith modular monolith, describe
         brewery.app.inventory -> brewery.app.registry "Publishes OrderAllocated, OrderAllocationFailed" "ApplicationEventPublisher"
         brewery.app.registry -> brewery.app.inventory "Delivers OrderPlaced, OrderCancelled" "@ApplicationModuleListener, async after commit"
         brewery.app.registry -> brewery.app.order "Delivers OrderAllocated, OrderAllocationFailed" "@ApplicationModuleListener, async after commit"
-        brewery.app.maintenance -> brewery.app.registry "Resubmits failed publications, purges completed ones" "FailedEventPublications, CompletedEventPublications"
+        brewery.app.maintenance -> brewery.app.registry "Abandons and resubmits failed publications, purges completed ones" "FailedEventPublications, CompletedEventPublications"
+        brewery.app.endpoint -> brewery.app.registry "Lists and deletes abandoned publications" "AbandonedEventPublications"
 
         brewery.app.catalog -> brewery.db "Reads beer" "Spring Data JDBC"
         brewery.app.inventory -> brewery.db "Reads and writes stock_item, allocation" "Spring Data JDBC"
