@@ -4,7 +4,8 @@ import com.nazjara.brewery.catalog.BeerStyle;
 
 import java.math.BigDecimal;
 
-import org.springframework.data.annotation.Id;
+import org.jmolecules.ddd.annotation.AggregateRoot;
+import org.jmolecules.ddd.annotation.Identity;
 
 /**
  * Beer aggregate, mapped to table {@code beer} by Spring Data JDBC. Internal to the catalog module: other modules see
@@ -16,5 +17,6 @@ import org.springframework.data.annotation.Id;
  * @param beerStyle style
  * @param price     unit price
  */
-public record Beer(@Id Long id, String upc, String beerName, BeerStyle beerStyle, BigDecimal price) {
+@AggregateRoot
+public record Beer(@Identity Long id, String upc, String beerName, BeerStyle beerStyle, BigDecimal price) {
 }

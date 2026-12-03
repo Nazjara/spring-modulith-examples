@@ -1,6 +1,6 @@
 # Spring Modulith Examples — Brewery
 
-A brewery (beer catalog, inventory, orders, brewing) built as a **modular monolith** with [Spring Modulith](https://spring.io/projects/spring-modulith). The domain comes from a microservices version of the same app (Spring Boot 2.3, JMS, gateway, discovery, config server); this project shows what each of those mechanisms becomes inside one process.
+A brewery (beer catalog, inventory, orders) built as a **modular monolith** with [Spring Modulith](https://spring.io/projects/spring-modulith). The domain comes from a microservices version of the same app (Spring Boot 2.3, JMS, gateway, discovery, config server); this project shows what each of those mechanisms becomes inside one process.
 
 ## Requirements
 
@@ -14,6 +14,8 @@ A brewery (beer catalog, inventory, orders, brewing) built as a **modular monoli
 ./mvnw clean verify
 ./mvnw spring-boot:run
 ```
+
+`./mvnw verify -Pchanged-modules` runs only the tests affected by your git changes (B4).
 
 ## Configuration
 
@@ -29,7 +31,7 @@ Tests set the same three properties from the Testcontainers database (`Testconta
 
 ## Stack
 
-Java 25 · Spring Boot 4.2.0 · Spring Modulith 2.2.0 · Spring Data JDBC · Flyway · PostgreSQL 18 · OpenTelemetry · Testcontainers
+Java 25 · Spring Boot 4.2.0 · Spring Modulith 2.2.0 · jMolecules · Spring Data JDBC · Flyway · PostgreSQL 18 · OpenTelemetry · Testcontainers
 
 ## Phases
 
@@ -213,6 +215,41 @@ OTLP_EXPORT_ENABLED=true ./mvnw spring-boot:run
 
 Place an order from `brewery.http`, open http://localhost:3000, go to **Explore → Tempo**, and run the TraceQL query `{ name =~ ".*AllocationResultListener.*" }`. Metrics arrive once a minute in **Explore → Prometheus**, for example `module_invocations_milliseconds_count`.
 
+### B3 — Architecture rules (jMolecules)
+
+The domain types carry [jMolecules](https://github.com/xmolecules/jmolecules) DDD annotations: `@AggregateRoot` on `Beer`, `StockItem`, `Allocation` and `BeerOrder`, `@ValueObject` on `OrderLine` and `AllocationLine`, `@Identity` on the id fields. With `jmolecules-archunit` on the test classpath, `ApplicationModules.verify()` adds jMolecules' DDD rules by itself (`VerificationOptions.defaults()`); `ModularityTests` is unchanged.
+
+- **Aggregates reference other aggregates by id only.** A field whose type is an aggregate root fails the build: `Field c.n.b.i.i.Allocation.stockItem refers to an aggregate root (c.n.b.i.i.StockItem). Rather use an identifier reference or Association!` Two more rules come with it: an aggregate must declare an `@Identity`, and a value object must not hold an aggregate.
+- **What it adds to module boundaries.** Across modules, `verify()` already rejects such a field, because aggregates live in `internal` packages. The jMolecules rule also covers aggregates of the same module, and it keeps holding if an aggregate ever becomes part of a module's API.
+- **Only annotated types are checked.** A new aggregate without `@AggregateRoot` is invisible to the rule, and so is a field referencing it.
+- **`@Identity` replaces Spring Data's `@Id`.** Spring Data recognises jMolecules' annotation as the identifier, so one annotation serves both.
+- **Versions.** `jmolecules-bom` 2025.0.2, the jMolecules versions Spring Modulith 2.2.0 is built against. Neither Spring Boot nor the Modulith BOM manages them.
+- **Architecture styles.** With `jmolecules-layered-architecture`, `-hexagonal-` or `-onion-` on the classpath, `verify()` also checks the layers or ports declared by annotations. The brewery's `internal` packages mix domain types, repositories and listeners, so they map onto no single layer.
+- **Custom rules.** Any ArchUnit rule can be added with `VerificationOptions.andAdditionalVerifications` (Phase 2's "publishers are `@Transactional`"). `withAdditionalVerifications` would replace the jMolecules rules instead of adding to them.
+
+### B4 — Change-aware test execution
+
+`spring-modulith-junit` skips test classes that the current git changes cannot affect. It is opt-in, in the Maven profile `changed-modules`, so `./mvnw clean verify` still runs everything:
+
+```bash
+./mvnw verify -Pchanged-modules
+```
+
+The profile adds the dependency and turns on JUnit's extension auto-detection, limited to `org.springframework.modulith.junit.*`. Each decision is logged:
+
+```
+▶️  Always executing tests in root modules.
+▶️  Changes detected in module inventory, executing test.
+⏸️  Test residing in module order not affected by changes!
+```
+
+- **Which changes.** Uncommitted and untracked files plus commits not yet pushed to the tracking branch. In CI, `-Dspring.modulith.test.reference-commit=<sha>` compares against a given commit instead.
+- **Which tests run.** A module's tests run when a changed class is in that module or in any module it depends on, directly or not, events included. Tests in the root package always run. Any change to `pom.xml` or under `src/main/resources` or `src/test/resources` runs everything, and so does a change with no `.java` file in it.
+- **What it misses.** Changed classes are matched against modules, so a change in the root package selects no module test. Editing `EventPublicationMaintenance` skips `OrderModuleTests`, which holds that class's abandoned-event tests. The same applies to changed test helpers such as `EventPublicationRows` or `TestcontainersConfiguration`. Run the full build before committing.
+- **Per class, Maven only.** Whole test classes are skipped, never single methods. The condition switches itself off when tests are started from IntelliJ or Eclipse.
+- **In this app the gain is small.** Four of the seven test classes are in the root package, including the slowest (`BreweryIntegrationTests`), and `inventory` depends on `order`, which depends on `catalog`. Only a change confined to `inventory` skips anything (`OrderModuleTests`, `BeerOrderTests`). It pays off in larger codebases with many modules.
+- **`on-no-changes`.** Use `spring.modulith.test.on-no-changes=skip-all` to skip everything when no class changed; the `execute-none` listed in its configuration metadata fails.
+
 ### B5 — Abandoned event publications
 
 Modulith 2.2 can give up on an event. A publication whose listener failed `spring.modulith.events.resubmission.abandon-after-attempts` times (5 here) becomes `ABANDONED`: it is never resubmitted, and Modulith has no API to revive it. This closes the poison-event problem from Phase 4: abandoned rows leave the `FAILED` queue, so they no longer block newer failures.
@@ -246,3 +283,26 @@ Requests: `brewery.http`.
 | Dead-letter queue after a maximum number of delivery attempts, browsed and cleared in the broker console | `ABANDONED` after `abandon-after-attempts`, listed and deleted at `/actuator/abandonedevents` | B5 |
 | Architecture diagrams drawn by hand, or Zipkin's dependency view built from runtime traffic | `Documenter`: diagrams and module canvases generated from the bytecode on every build | 7 |
 | Sleuth spans per service and JMS hop, sent to Zipkin | Module spans and metrics from `spring-modulith-starter-insight`, sent over OTLP | 8 |
+| Separate databases made sharing another service's objects impossible | Aggregates reference other aggregates by id, checked by jMolecules rules in `verify()` | B3 |
+| Each service's pipeline ran only that service's tests | `spring-modulith-junit` runs the tests of changed modules and their dependents (`-Pchanged-modules`) | B4 |
+
+## What a modular monolith gives up
+
+The modules have the boundaries of services, checked at build time, without the network. That trade costs:
+
+- **Independent deployment.** One artifact: a change to `catalog` redeploys `order` and `inventory`, and all modules share one release schedule.
+- **Independent scaling.** More instances scale every module together. A module that needs more capacity than the others can only get more threads (`spring.task.execution.*`) or more instances of the whole app.
+- **Fault isolation.** One JVM and one connection pool: a memory leak or a runaway listener in one module affects all of them, and a database outage stops the whole app. The registry still keeps events across a crash (Phase 4).
+- **Technology choice.** One language, one Spring Boot version, one database. `verify()` checks Java types, not SQL: nothing but convention keeps a module's queries away from another module's tables.
+- **Ownership by separation.** One repository and one build. Boundaries hold because `ModularityTests` fails, not because another team's code is out of reach.
+
+In return: in-process calls, a business step and its events in one transaction (the registry is a transactional outbox), one deployment to operate, refactoring across modules in one commit, and no gateway, discovery or config server.
+
+### When to split a module out
+
+Split a module into its own service when it needs something the monolith can't give: its own scaling, its own release schedule, a separate team that keeps colliding with the others, isolation from the others' failures, or a different technology. Not for size alone: a large module is still cheaper to run inside the app.
+
+The cost of a split depends on how the module is coupled:
+
+- **`inventory` is the cheapest.** It depends on `order` only through event types, nothing calls it synchronously, and its tables reference orders by id with no foreign key. Splitting it means externalizing `OrderPlaced` and `OrderCancelled` to a broker (`@Externalized`; the registry delivers them at least once), sending the replies back the same way, and moving its tables to its own database.
+- **`catalog` is the most expensive.** `order` calls it inside the order's transaction to validate UPCs. As a separate service that becomes a remote call that can fail or time out, or the asynchronous validation round trip of the old microservices.

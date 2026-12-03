@@ -5,7 +5,8 @@ import com.nazjara.brewery.order.OrderStatus;
 
 import java.util.List;
 
-import org.springframework.data.annotation.Id;
+import org.jmolecules.ddd.annotation.AggregateRoot;
+import org.jmolecules.ddd.annotation.Identity;
 import org.springframework.data.relational.core.mapping.MappedCollection;
 
 /**
@@ -19,8 +20,9 @@ import org.springframework.data.relational.core.mapping.MappedCollection;
  * @param status      current status
  * @param lines       ordered beers
  */
+@AggregateRoot
 public record BeerOrder(
-        @Id Long id,
+        @Identity Long id,
         String customerRef,
         OrderStatus status,
         @MappedCollection(idColumn = "beer_order_id", keyColumn = "line_no") List<OrderLine> lines) {

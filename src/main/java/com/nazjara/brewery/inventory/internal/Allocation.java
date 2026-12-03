@@ -2,7 +2,8 @@ package com.nazjara.brewery.inventory.internal;
 
 import java.util.List;
 
-import org.springframework.data.annotation.Id;
+import org.jmolecules.ddd.annotation.AggregateRoot;
+import org.jmolecules.ddd.annotation.Identity;
 import org.springframework.data.relational.core.mapping.MappedCollection;
 
 /**
@@ -13,8 +14,9 @@ import org.springframework.data.relational.core.mapping.MappedCollection;
  * @param orderId identifier of the order the stock is reserved for
  * @param lines   reserved quantity per beer
  */
+@AggregateRoot
 public record Allocation(
-        @Id Long id,
+        @Identity Long id,
         Long orderId,
         @MappedCollection(idColumn = "allocation_id", keyColumn = "line_no") List<AllocationLine> lines) {
 
